@@ -63,7 +63,8 @@ else
     apt install -y apache2 libapache2-mod-php php php-curl php-common php-igbinary php-imagick php-intl php-mbstring php-xml php-zip php-bcmath php-gd php-cli php-sqlite3 php-pgsql php-mysql php-mcrypt
 
     PHP_VERSION="$(/usr/bin/php.default -v | head -1 | cut -c5-7)"
-    a2disconf php"$PHP_VERSION"-fpm
+    # Disable FPM conf when switching from --php-fpm; it may not exist on a fresh install
+    a2disconf php"$PHP_VERSION"-fpm 2>/dev/null || true
     a2dismod mpm_event
     if ! apache2ctl -M | grep -q 'mpm_prefork'; then
         a2enmod php"$PHP_VERSION"
