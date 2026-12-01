@@ -2,11 +2,11 @@
 #
 # Author: Rafal Masiarek <rafal@masiarek.pl>
 
-# Check if you are root
-[[ $EUID != 0 ]]  && { echo "Please run as root" ; exit; }
+set -Eeu
+trap 'echo "Installation failed at line $LINENO" >&2' ERR
 
-# Configuring tzdata if not exist
-[[ ! -f /etc/localtime ]] && ln -fs /usr/share/zoneinfo/Europe/Warsaw /etc/localtime
+# Check if you are root
+[[ $EUID != 0 ]] && { echo "Please run as root"; exit 1; }
 
 if test -f /opt/noobs/scripts/chce_LAMP.sh; then
     . /opt/noobs/scripts/chce_LAMP.sh
@@ -17,54 +17,73 @@ fi
 
 # Instalacja wp-cli
 wget -q -O /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
-wget -q -O /etc/bash_completion.d/wp-cli  https://raw.githubusercontent.com/wp-cli/wp-cli/master/utils/wp-completion.bash
+wget -q -O /etc/bash_completion.d/wp-cli https://raw.githubusercontent.com/wp-cli/wp-cli/master/utils/wp-completion.bash
 chmod +x /usr/local/bin/wp
 chmod +x /etc/bash_completion.d/wp-cli
 
 wordpress_folder="/var/www/html/wp"
-if mkdir -p "$wordpress_folder"; then
-    chown www-data:www-data "$wordpress_folder"
+mkdir -p "$wordpress_folder"
+chown www-data:www-data "$wordpress_folder"
+
+# Run wp-cli as www-data instead of root - installing WordPress does not need elevated privileges
+wp_cli() {
+    sudo -u www-data -- /usr/local/bin/wp --path="$wordpress_folder" "$@"
+}
+
+if wp_cli core is-installed 2>/dev/null; then
+    echo "WordPress jest juz zainstalowany pod $wordpress_folder. Nic do zrobienia."
+    exit 0
 fi
 
-cd "$wordpress_folder" || { echo "Directory cannot exist"; exit; }
-if ! /usr/local/bin/wp core is-installed --allow-root 2>/dev/null; then
-
-    # Generyczna baza danych
-    # https://bash.0x1fff.com/polecenia_wbudowane/polecenie_readonly.html
-    readonly DB=$(head -c 1000 /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 12 | head -n 1)
-    readonly DBPASS=$(head -c 1000 /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 32 | head -n 1)
-
-    readonly Q1="CREATE DATABASE IF NOT EXISTS wp_$DB;"
-    readonly Q2="GRANT ALL ON wp_$DB.* TO 'wp_$DB'@'localhost' IDENTIFIED BY '$DBPASS';"
-    readonly Q3="FLUSH PRIVILEGES;"
-    readonly SQL="$Q1$Q2$Q3"
-
-    mysql -uroot -e "$SQL"
-
-    # Instalacja wordpressa z uzyciem wp-cli
+if [[ ! -f "$wordpress_folder/wp-load.php" ]]; then
     # FIX: https://github.com/wp-cli/core-command/issues/30#issuecomment-323069641
-    WP_CLI_CACHE_DIR=/dev/null /usr/local/bin/wp \
-		core \
-		download \
-		--allow-root \
-		--locale=pl_PL
-
-    /usr/local/bin/wp \
-		config \
-		create \
-		--allow-root \
-		--dbname=wp_"$DB" \
-		--dbuser=wp_"$DB" \
-		--dbpass="$DBPASS" \
-		--locale=pl_PL
-
-    # nadawanie uprawnien na pliki
-    find . -exec chown www-data:www-data {} \;
-
-    # Zastapienie defaultowej sciezki documentroot w konfiguracji apache2 i pozniejszy restart
-    sed -i "s#/var/www/html#$wordpress_folder#g" '/etc/apache2/sites-available/000-default.conf'
-    apache2ctl -t && apache2ctl graceful
-else
-    echo -e "Istnieje juz wordpress pod sciezka $wordpress_folder automayczna instalacja nie jest możliwa.\nJesli to nieuzywany wordpress usun go i ponow skrypt albo zainstaluj wordpressa recznie pod inna sciezka.";
-    exit 9
+    WP_CLI_CACHE_DIR=/dev/null wp_cli core download --locale=pl_PL
 fi
+
+if [[ -f "$wordpress_folder/wp-config.php" ]]; then
+    # wp-config.php already exists - reuse its credentials instead of generating new ones
+    DB="$(wp_cli config get DB_NAME)"
+    DBPASS="$(wp_cli config get DB_PASSWORD)"
+else
+    DB="wp_$(openssl rand -hex 6)"
+    DBPASS="$(openssl rand -hex 16)"
+
+    mysql -uroot <<SQL
+CREATE DATABASE IF NOT EXISTS \`${DB}\`
+    CHARACTER SET utf8mb4
+    COLLATE utf8mb4_unicode_ci;
+
+CREATE USER IF NOT EXISTS '${DB}'@'localhost'
+    IDENTIFIED BY '${DBPASS}';
+
+GRANT ALL PRIVILEGES ON \`${DB}\`.*
+    TO '${DB}'@'localhost';
+SQL
+
+    wp_cli config create \
+        --dbname="$DB" \
+        --dbuser="$DB" \
+        --dbpass="$DBPASS" \
+        --locale=pl_PL
+fi
+
+# Dedicated vhost instead of editing 000-default.conf - keeps the default site intact
+# and leaves room for future independent WordPress installs
+cat > /etc/apache2/sites-available/wordpress.conf <<APACHECONF
+<VirtualHost *:80>
+    DocumentRoot ${wordpress_folder}
+    <Directory ${wordpress_folder}>
+        AllowOverride All
+        Require all granted
+    </Directory>
+</VirtualHost>
+APACHECONF
+
+a2dissite 000-default.conf
+a2ensite wordpress.conf
+apache2ctl -t && apache2ctl graceful
+
+echo "WordPress zainstalowany pod $wordpress_folder."
+echo "Nazwa bazy danych: $DB"
+echo "Haslo do bazy danych: $DBPASS"
+echo "Dokoncz instalacje otwierajac w przegladarce adres IP tego serwera."
