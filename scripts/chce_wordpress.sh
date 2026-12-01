@@ -31,8 +31,9 @@ mkdir -p "$wordpress_folder"
 chown www-data:www-data "$wordpress_folder"
 
 # Run wp-cli as www-data instead of root - installing WordPress does not need elevated privileges
+# runuser (util-linux) is always present, unlike sudo; cd so www-data never inherits an unreadable cwd like /root
 wp_cli() {
-    sudo -u www-data -- env WP_CLI_CACHE_DIR=/dev/null /usr/local/bin/wp --path="$wordpress_folder" "$@"
+    (cd "$wordpress_folder" && runuser -u www-data -- env WP_CLI_CACHE_DIR=/dev/null /usr/local/bin/wp --path="$wordpress_folder" "$@")
 }
 
 if wp_cli core is-installed 2>/dev/null; then
@@ -82,7 +83,7 @@ cat > /etc/apache2/sites-available/wordpress.conf <<APACHECONF
         Require all granted
     </Directory>
     <Directory ${wordpress_folder}/wp-content/uploads>
-        <FilesMatch "\.php$">
+        <FilesMatch "(?i)\.(php[0-9]?|phtml|phar|phps)$">
             Require all denied
         </FilesMatch>
     </Directory>
@@ -91,7 +92,7 @@ APACHECONF
 
 a2dissite 000-default.conf
 a2ensite wordpress.conf
-apache2ctl -t && apache2ctl graceful
+apache2ctl -t && systemctl reload apache2
 
 echo "WordPress zainstalowany pod $wordpress_folder."
 echo "Nazwa bazy danych: $DB"
