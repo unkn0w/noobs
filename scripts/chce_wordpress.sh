@@ -8,15 +8,20 @@ trap 'echo "Installation failed at line $LINENO" >&2' ERR
 # Check if you are root
 [[ $EUID != 0 ]] && { echo "Please run as root"; exit 1; }
 
-if test -f /opt/noobs/scripts/chce_LAMP.sh; then
-    . /opt/noobs/scripts/chce_LAMP.sh
-else
-    echo "Skrypt https://github.com/unkn0w/noobs/blob/main/scripts/chce_LAMP.sh jest niezbedny do dzialania"
-    exit 8
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if ! command -v apache2ctl >/dev/null 2>&1; then
+    if test -f "$script_dir/chce_LAMP.sh"; then
+        . "$script_dir/chce_LAMP.sh"
+    else
+        echo "Skrypt $script_dir/chce_LAMP.sh (https://github.com/unkn0w/noobs/blob/main/scripts/chce_LAMP.sh) jest niezbedny do dzialania"
+        exit 8
+    fi
 fi
 
 # Instalacja wp-cli
 wget -q -O /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+mkdir -p /etc/bash_completion.d
 wget -q -O /etc/bash_completion.d/wp-cli https://raw.githubusercontent.com/wp-cli/wp-cli/master/utils/wp-completion.bash
 chmod +x /usr/local/bin/wp
 chmod +x /etc/bash_completion.d/wp-cli
@@ -27,7 +32,7 @@ chown www-data:www-data "$wordpress_folder"
 
 # Run wp-cli as www-data instead of root - installing WordPress does not need elevated privileges
 wp_cli() {
-    sudo -u www-data -- /usr/local/bin/wp --path="$wordpress_folder" "$@"
+    sudo -u www-data -- env WP_CLI_CACHE_DIR=/dev/null /usr/local/bin/wp --path="$wordpress_folder" "$@"
 }
 
 if wp_cli core is-installed 2>/dev/null; then
@@ -37,7 +42,7 @@ fi
 
 if [[ ! -f "$wordpress_folder/wp-load.php" ]]; then
     # FIX: https://github.com/wp-cli/core-command/issues/30#issuecomment-323069641
-    WP_CLI_CACHE_DIR=/dev/null wp_cli core download --locale=pl_PL
+    wp_cli core download --locale=pl_PL
 fi
 
 if [[ -f "$wordpress_folder/wp-config.php" ]]; then
@@ -75,6 +80,11 @@ cat > /etc/apache2/sites-available/wordpress.conf <<APACHECONF
     <Directory ${wordpress_folder}>
         AllowOverride All
         Require all granted
+    </Directory>
+    <Directory ${wordpress_folder}/wp-content/uploads>
+        <FilesMatch "\.php$">
+            Require all denied
+        </FilesMatch>
     </Directory>
 </VirtualHost>
 APACHECONF
